@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <style>
+    body { font-family: sans-serif; margin: 0; color: #1e5631; }
+    .controls { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; }
+    button { border: 0; border-radius: 0.5rem; padding: 0.65rem 1rem; background: #2d7a4a; color: white; font-size: 1rem; cursor: pointer; }
+    button:disabled { background: #888; cursor: not-allowed; }
+    #status { margin: 0.5rem 0 0; min-height: 1.4em; color: #444; }
+  </style>
+</head>
+<body>
+  <div class="controls">
+    <button id="talk" type="button"></button>
+  </div>
+  <p id="status" role="status" aria-live="polite"></p>
+  <script>
+    const send = (type, extra) => window.parent.postMessage(
+      Object.assign({ isStreamlitMessage: true, type: type }, extra || {}),
+      "*"
+    );
+    const talkButton = document.getElementById("talk");
+    const status = document.getElementById("status");
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    let args = {};
+    let recognition = null;
+    let recognitionActive = false;
+    let recognizedText = "";
+    let recognitionError = "";
+    let lastPrompt = "";
+
+    function resetButton() {
+      talkButton.disabled = false;
+      talkButton.textContent = args.talkLabel || "";
+    }
+
+    function startRecognition() {
+      if (!window.isSecureContext) {
+        status.textContent = args.microphoneSecureContextText || "";
+        return;
+      }
+      if (!SpeechRecognition) {
+        status.textContent = args.recordingUnsupportedText || "";
+        return;
+      }
+
+      try {
+        recognition = new SpeechRecognition();
+      } catch (error) {
+        resetButton();
+        status.textContent = args.voiceErrorText || "";
+        return;
+      }
+
+      recognizedText = "";
+      recognitionError = "";
+      recognition.lang = args.languageCode || "en-IN";
+      recognition.continuous = false;
+      recognition.interimResults = true;
+      recognition.maxAlternatives = 1;
+      recognition.onstart = function () {
+        recognitionActive = true;
+        talkButton.disabled = false;
+        talkButton.textContent = args.stopLabel || "";
+        status.textContent = args.listeningText || "";
+      };
+      recognition.onresult = function (event) {
+        let interimText = "";
+        for (let index = event.resultIndex; index < event.results.length; index += 1) {
+          const result = event.results[index];
+          if (result.isFinal) recognizedText += result[0].transcript;
+          else interimText += result[0].transcript;
+        }
+        status.textContent = (recognizedText + " " + interimText).trim()
+          || args.listeningText || "";
+      };
+      recognition.onerror = function (event) {
+        if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+          recognitionError = args.microphoneDeniedText || "";
+        } else if (event.error === "network") {
+          recognitionError = args.voiceNetworkErrorText || "";
+        } else if (event.error === "no-speech") {
+          recognitionError = args.voiceNoSpeechText || "";
+        } else {
+          recognitionError = (args.voiceErrorText || "") + " (" + event.error + ")";
+        }
+      };
+      recognition.onend = function () {
+        recognitionActive = false;
+        resetButton();
+        if (recognizedText.trim()) {
+          status.textContent = args.transcribingText || "";
+          send("streamlit:setComponentValue", {
+            value: {
+              transcript: recognizedText.trim(),
+              eventId: Date.now().toString() + Math.random().toString(16).slice(2)
+            }
+          });
+        } else {
+          status.textContent = recognitionError || args.voiceNoSpeechText || "";
+        }
+        recognition = null;
+      };
+
+      talkButton.disabled = true;
+      recognitionActive = true;
+      try {
+        recognition.start();
+      } catch (error) {
+        recognitionActive = false;
+        recognition = null;
+        resetButton();
+        status.textContent = args.voiceErrorText || "";
+      }
+    }
+
+    function stopRecognition() {
+      if (recognition && recognitionActive) {
+        talkButton.disabled = true;
+        talkButton.textContent = args.talkLabel || "";
+        status.textContent = args.transcribingText || "";
+        recognition.stop();
+      }
+    }
+
+    talkButton.addEventListener("click", function () {
+      if (recognitionActive) stopRecognition();
+      else startRecognition();
+    });
+
+    window.addEventListener("message", function (event) {
+      const message = event.data;
+      if (!message || message.type !== "streamlit:render") return;
+      args = message.args || {};
+      talkButton.textContent = args.talkLabel || "";
+      talkButton.disabled = !args.voiceEnabled;
+      if (args.promptId && args.promptId !== lastPrompt) {
+        lastPrompt = args.promptId;
+        status.textContent = args.readyText || "";
+      }
+      if (args.voiceEnabled && !window.isSecureContext) {
+        status.textContent = args.microphoneSecureContextText || "";
+      }
+      send("streamlit:setFrameHeight", { height: document.body.scrollHeight });
+    });
+
+    send("streamlit:componentReady", { apiVersion: 1 });
+    send("streamlit:setFrameHeight", { height: document.body.scrollHeight });
+  </script>
+</body>
+</html>
